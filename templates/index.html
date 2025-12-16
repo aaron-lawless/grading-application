@@ -254,6 +254,56 @@
             margin: 0;
             white-space: pre-wrap;
         }
+
+        .section-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+
+        .section-header h2 {
+            color: #333;
+            font-size: 20px;
+            margin: 0;
+        }
+
+        .status-badge {
+            padding: 6px 15px;
+            border-radius: 20px;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        .status-badge.has-key {
+            background: #d4edda;
+            color: #155724;
+        }
+
+        .status-badge.no-key {
+            background: #f8d7da;
+            color: #721c24;
+        }
+
+        .score-summary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 25px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            text-align: center;
+        }
+
+        .score-summary h3 {
+            margin: 0 0 10px 0;
+            font-size: 24px;
+        }
+
+        .score-number {
+            font-size: 48px;
+            font-weight: bold;
+            margin: 10px 0;
+        }
     </style>
 </head>
 <body>
@@ -261,10 +311,35 @@
         <h1>📝 Handwritten Grader</h1>
         <p class="subtitle">Upload handwritten assignments for OCR and AI-powered grading</p>
 
+        <!-- Answer Key Upload Section -->
+        <div class="section-header">
+            <h2>Step 1: Upload Answer Key</h2>
+            <span class="status-badge" id="keyStatus">No key uploaded</span>
+        </div>
+        
+        <form id="keyUploadForm" enctype="multipart/form-data">
+            <div class="upload-section">
+                <div class="upload-icon">🔑</div>
+                <label for="keyFileInput" class="file-label">Choose Answer Key</label>
+                <input type="file" id="keyFileInput" name="file" accept=".pdf,.png,.jpg,.jpeg,.tiff,.bmp" required>
+                <div class="file-name" id="keyFileName">No file chosen</div>
+                <p class="info-text">AI will automatically detect and extract all questions from your answer key</p>
+            </div>
+
+            <button type="submit" class="submit-btn" id="keySubmitBtn" style="background: #fd7e14;">Upload Answer Key</button>
+        </form>
+
+        <div style="margin: 30px 0; border-top: 2px solid #e0e0e0;"></div>
+
+        <!-- Student Submission Upload Section -->
+        <div class="section-header">
+            <h2>Step 2: Upload Student Submission</h2>
+        </div>
+
         <form id="uploadForm" enctype="multipart/form-data">
             <div class="upload-section">
                 <div class="upload-icon">📄</div>
-                <label for="fileInput" class="file-label">Choose File</label>
+                <label for="fileInput" class="file-label">Choose Student File</label>
                 <input type="file" id="fileInput" name="file" accept=".pdf,.png,.jpg,.jpeg,.tiff,.bmp" required>
                 <div class="file-name" id="fileName">No file chosen</div>
                 <p class="info-text">Supported formats: PDF, PNG, JPG, JPEG, TIFF, BMP</p>
@@ -276,7 +351,7 @@
         <div class="loading" id="loading">
             <div class="spinner"></div>
             <p>Processing your document...</p>
-            <p class="info-text">Extracting text and analyzing with AI</p>
+            <p class="info-text">Using OCR to extract text and AI to identify individual questions</p>
         </div>
 
         <div class="error" id="error">
@@ -297,6 +372,14 @@
     </div>
 
     <script>
+        // Answer Key form elements
+        const keyFileInput = document.getElementById('keyFileInput');
+        const keyFileName = document.getElementById('keyFileName');
+        const keyUploadForm = document.getElementById('keyUploadForm');
+        const keySubmitBtn = document.getElementById('keySubmitBtn');
+        const keyStatus = document.getElementById('keyStatus');
+
+        // Student submission form elements
         const fileInput = document.getElementById('fileInput');
         const fileName = document.getElementById('fileName');
         const uploadForm = document.getElementById('uploadForm');
@@ -308,7 +391,19 @@
         const errorMessage = document.getElementById('errorMessage');
         const submitBtn = document.getElementById('submitBtn');
 
-        // Update file name display when file is selected
+        // Check answer key status on page load
+        checkAnswerKeyStatus();
+
+        // Update answer key file name display
+        keyFileInput.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) {
+                keyFileName.textContent = e.target.files[0].name;
+            } else {
+                keyFileName.textContent = 'No file chosen';
+            }
+        });
+
+        // Update student file name display when file is selected
         fileInput.addEventListener('change', (e) => {
             if (e.target.files.length > 0) {
                 fileName.textContent = e.target.files[0].name;
@@ -317,7 +412,54 @@
             }
         });
 
-        // Handle form submission
+        // Handle answer key upload
+        keyUploadForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+
+            // Hide previous results/errors
+            results.classList.remove('active');
+            error.classList.remove('active');
+
+            // Show loading
+            loading.classList.add('active');
+            keySubmitBtn.disabled = true;
+
+            const formData = new FormData();
+            formData.append('file', keyFileInput.files[0]);
+
+            try {
+                const response = await fetch('/upload-key', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const data = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(data.detail || 'Answer key upload failed');
+                }
+
+                // Update status
+                await checkAnswerKeyStatus();
+                
+                // Show success message
+                alert(`✅ Answer key uploaded successfully!\n\n${data.questions_extracted} questions extracted.\n\n${data.note}`);
+                
+                // Reset form
+                keyUploadForm.reset();
+                keyFileName.textContent = 'No file chosen';
+
+            } catch (err) {
+                console.error('Error:', err);
+                errorMessage.textContent = err.message;
+                error.classList.add('active');
+            } finally {
+                loading.classList.remove('active');
+                keySubmitBtn.disabled = false;
+            }
+        });
+
+        // Handle student submission
         uploadForm.addEventListener('submit', async (e) => {
             e.preventDefault();
 
@@ -357,29 +499,141 @@
             }
         });
 
+        async function checkAnswerKeyStatus() {
+            try {
+                const response = await fetch('/answer-key-status');
+                const data = await response.json();
+                
+                if (data.has_answer_key) {
+                    keyStatus.textContent = `✓ ${data.questions_count} questions loaded`;
+                    keyStatus.className = 'status-badge has-key';
+                } else {
+                    keyStatus.textContent = 'No key uploaded';
+                    keyStatus.className = 'status-badge no-key';
+                }
+            } catch (err) {
+                console.error('Error checking answer key status:', err);
+            }
+        }
+
         function displayResults(data) {
             // Clear previous results
             resultsContent.innerHTML = '';
 
-            // Display each page
-            data.pages.forEach((page, index) => {
-                const gradeData = data.ai_grades[index]?.grade || {};
+            // Display score summary if available
+            if (data.total_score !== undefined && data.max_score !== undefined) {
+                const summaryDiv = document.createElement('div');
+                summaryDiv.className = 'score-summary';
+                summaryDiv.innerHTML = `
+                    <h3>📊 Total Score</h3>
+                    <div class="score-number">${data.total_score} / ${data.max_score}</div>
+                    <div style="font-size: 20px; margin-top: 10px;">${data.percentage}%</div>
+                `;
+                resultsContent.appendChild(summaryDiv);
+            }
+
+            // Display each question
+            data.ai_grades.forEach((gradeItem, index) => {
+                const gradeData = gradeItem.grade || {};
+                const questionId = gradeItem.question_id || `Q${index + 1}`;
+                const questionType = gradeItem.question_type || 'text';
+                const questionNumber = gradeItem.question_number || (index + 1);
 
                 const pageDiv = document.createElement('div');
                 pageDiv.className = 'page-result';
-                pageDiv.innerHTML = `
+                
+                // Determine score display
+                let scoreDisplay = 'N/A';
+                if (gradeData.points !== undefined && gradeData.max_points !== undefined) {
+                    scoreDisplay = `${gradeData.points} / ${gradeData.max_points}`;
+                } else if (gradeData.grade !== undefined) {
+                    scoreDisplay = gradeData.grade;
+                }
+
+                // Type icon/badge
+                const typeIcons = {
+                    'text': '📝',
+                    'checkbox': '☑️',
+                    'multiple_choice': '🔘',
+                    'fill_blank': '📋',
+                    'matching': '🔗',
+                    'math': '🔢',
+                    'other': '❓'
+                };
+                const typeIcon = typeIcons[questionType] || '📄';
+                const typeLabel = questionType.replace('_', ' ').toUpperCase();
+
+                // Build detailed feedback HTML
+                let detailedHTML = `
                     <div class="page-header">
-                        <span class="page-number">Page ${page.page_number}</span>
-                        <span class="grade-badge">${gradeData.grade || 'N/A'}</span>
-                    </div>
-                    <div class="text-preview">${escapeHtml(page.text.substring(0, 500))}${page.text.length > 500 ? '...' : ''}</div>
-                    <div class="feedback">
-                        <strong>Feedback:</strong> ${escapeHtml(gradeData.feedback || 'No feedback available')}
-                    </div>
-                    <div class="info-text" style="margin-top: 10px;">
-                        Word count: ${gradeData.word_count || 0} | Status: ${gradeData.status || 'unknown'}
+                        <span class="page-number">${typeIcon} ${questionId} (${typeLabel})</span>
+                        <span class="grade-badge">${scoreDisplay}</span>
                     </div>
                 `;
+
+                // Show correct answers if available
+                if (gradeData.correct_answers && gradeData.correct_answers.length > 0) {
+                    detailedHTML += `
+                        <div style="margin-top: 15px; padding: 10px; background: #d4edda; border-left: 4px solid #28a745; border-radius: 4px;">
+                            <strong style="color: #155724;">✓ Correct Points:</strong>
+                            <ul style="margin: 5px 0 0 20px; color: #155724;">
+                                ${gradeData.correct_answers.map(ans => `<li>${escapeHtml(ans)}</li>`).join('')}
+                            </ul>
+                        </div>
+                    `;
+                }
+
+                // Show wrong answers with detailed reasons
+                if (gradeData.wrong_answers && gradeData.wrong_answers.length > 0) {
+                    detailedHTML += `
+                        <div style="margin-top: 15px; padding: 10px; background: #f8d7da; border-left: 4px solid #dc3545; border-radius: 4px;">
+                            <strong style="color: #721c24;">✗ Wrong Answers:</strong>
+                    `;
+                    gradeData.wrong_answers.forEach(wrongItem => {
+                        const questionLabel = wrongItem.question ? `Question ${wrongItem.question}: ` : '';
+                        detailedHTML += `
+                            <div style="margin-top: 10px; padding: 8px; background: white; border-radius: 3px;">
+                                ${wrongItem.question ? `<div style="color: #495057; font-size: 12px; font-weight: 600; margin-bottom: 4px;">Question ${escapeHtml(wrongItem.question)}</div>` : ''}
+                                <div style="color: #721c24; font-weight: 500;">Student wrote: "${escapeHtml(wrongItem.answer)}"</div>
+                                <div style="color: #856404; margin-top: 5px;"><strong>Why it's wrong:</strong> ${escapeHtml(wrongItem.reason)}</div>
+                            </div>
+                        `;
+                    });
+                    detailedHTML += `</div>`;
+                }
+
+                // Show missing answers
+                if (gradeData.missing_answers && gradeData.missing_answers.length > 0) {
+                    detailedHTML += `
+                        <div style="margin-top: 15px; padding: 10px; background: #fff3cd; border-left: 4px solid #ffc107; border-radius: 4px;">
+                            <strong style="color: #856404;">⚠ Missing Points:</strong>
+                            <ul style="margin: 5px 0 0 20px; color: #856404;">
+                                ${gradeData.missing_answers.map(ans => `<li>${escapeHtml(ans)}</li>`).join('')}
+                            </ul>
+                        </div>
+                    `;
+                }
+
+                // Show overall feedback
+                detailedHTML += `
+                    <div class="feedback" style="margin-top: 15px;">
+                        <strong>Overall Feedback:</strong> ${escapeHtml(gradeData.feedback || 'No feedback available')}
+                    </div>
+                `;
+
+                // Show notes if available (backward compatibility)
+                if (gradeData.notes) {
+                    detailedHTML += `<div class="info-text" style="margin-top: 10px;"><strong>Notes:</strong> ${escapeHtml(gradeData.notes)}</div>`;
+                }
+
+                // Show metadata
+                detailedHTML += `
+                    <div class="info-text" style="margin-top: 10px;">
+                        ${gradeData.word_count ? `Word count: ${gradeData.word_count} | ` : ''}Status: ${gradeData.status || 'unknown'}
+                    </div>
+                `;
+
+                pageDiv.innerHTML = detailedHTML;
                 resultsContent.appendChild(pageDiv);
             });
 
