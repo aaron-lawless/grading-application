@@ -62,7 +62,7 @@ async def extract_questions(text: str) -> Dict[str, Dict[str, Any]]:
     
     if not client:
         logger.error("Azure OpenAI client not initialized")
-        return {"Q1": {"text": text, "type": "text", "number": "1"}}
+        return {"Q1": {"question": text, "answer": text, "type": "text", "number": "1"}}
     
     if not text or len(text.strip()) == 0:
         logger.warning("Empty text provided for question extraction")
@@ -70,7 +70,9 @@ async def extract_questions(text: str) -> Dict[str, Dict[str, Any]]:
     
     try:
         system_prompt = """You are an expert at analyzing educational documents and extracting individual questions.
-Your task is to parse the text and identify each distinct question or problem with its type.
+
+CRITICAL: For worksheets with numbered problems (1., 2., 3., etc.), treat EACH numbered item as a SEPARATE question.
+Do NOT combine multiple problems into one question.
 
 Question Types:
 - "text": Open-ended text response, short answer, or essay
@@ -81,39 +83,66 @@ Question Types:
 - "math": Mathematical problems or calculations
 - "other": Any other question type
 
-For each question:
+For WORKSHEETS with numbered problems:
+1. The title/instructions are context, NOT separate questions
+2. Each numbered item (1., 2., 3., etc.) is a separate question
+3. Extract the specific problem/task for each number
+4. Include the expected answer if shown in the answer key
+
+For each question found:
 1. Assign sequential ID (Q1, Q2, Q3, etc.)
-2. Extract complete question text with all context
-3. Identify the question type
-4. Preserve the original question number if present
+2. Put only the specific problem text in "question" field
+3. Put the expected answer/solution in "answer" field
+4. Identify the question type
+5. Use the original problem number
 
 Return structured JSON with question details."""
         
-        user_prompt = f"""Analyze this document and extract ALL individual questions with their types.
+        user_prompt = f"""Analyze this document and extract ALL individual questions/problems.
 
 Text:
 {text}
 
-Return a JSON object with this EXACT format:
+ANALYSIS STEPS:
+1. Read the worksheet title, instructions, and any examples carefully
+2. Understand what task students are being asked to perform
+3. For each numbered item, determine:
+   - What is GIVEN to the student (this is typically the question)
+   - What the student must PRODUCE/CALCULATE/WRITE (this is the answer)
+4. The instructions will tell you the direction: are students converting A→B or B→A?
+
+IMPORTANT: If this is a worksheet with numbered problems (1., 2., 3., etc.), extract EACH numbered item as a separate question.
+
+Return a JSON object following this structure:
 {{
     "Q1": {{
-        "text": "complete question text including all parts",
-        "type": "text|checkbox|multiple_choice|fill_blank|matching|math|other",
+        "question": "what is given to the student / what they must work with",
+        "answer": "what the student must produce / the expected result",
+        "type": "math|text|checkbox|multiple_choice|fill_blank|matching|other",
         "number": "1"
     }},
     "Q2": {{
-        "text": "complete question text",
-        "type": "question_type",
+        "question": "what is given",
+        "answer": "what must be produced",
+        "type": "appropriate type",
         "number": "2"
     }}
 }}
 
-Rules:
-- Extract EVERY distinct question/problem as a separate entry
-- Include complete question text (don't truncate)
-- Accurately identify the question type
-- Use original numbering from document if present
-- If only one question exists, still use this format with Q1"""
+HOW TO DETERMINE QUESTION vs ANSWER:
+- Read what the instructions ASK the student to do
+- The "question" is the INPUT (what is provided/given)
+- The "answer" is the OUTPUT (what they must produce/write/solve for)
+- Look at the example if provided - it shows the format
+
+RULES:
+- Analyze the instructions to understand the direction of the task
+- Each numbered item (1., 2., 3., etc.) is a separate question
+- Extract the specific inputs and outputs for each problem
+- Do NOT include worksheet title/instructions in individual questions
+- Use the original problem numbers (1, 2, 3, etc.)
+- Identify question type based on content (math, text, multiple_choice, etc.)
+- Extract ALL numbered problems individually"""
         
         response = await client.chat.completions.create(
             model=AZURE_OPENAI_DEPLOYMENT,
@@ -129,7 +158,7 @@ Rules:
         if not content or content.strip() == "":
             logger.error(f"Empty response from AI. Response object: {response}")
             logger.error(f"Finish reason: {response.choices[0].finish_reason}")
-            return {"Q1": {"text": text, "type": "text", "number": "1"}}
+            return {"Q1": {"question": text, "answer": text, "type": "text", "number": "1"}}
         
         questions_data = json.loads(content)
         
@@ -139,17 +168,37 @@ Rules:
             if isinstance(q_data, str):
                 # Old format compatibility: convert string to object
                 normalized_questions[q_id] = {
-                    "text": q_data,
+                    "question": q_data,
+                    "answer": q_data,
                     "type": "text",
                     "number": q_id.replace("Q", "")
                 }
             elif isinstance(q_data, dict):
-                # Ensure all required fields exist
-                normalized_questions[q_id] = {
-                    "text": q_data.get("text", ""),
-                    "type": q_data.get("type", "text"),
-                    "number": q_data.get("number", q_id.replace("Q", ""))
-                }
+                # New format with question and answer separated
+                if "question" in q_data and "answer" in q_data:
+                    normalized_questions[q_id] = {
+                        "question": q_data.get("question", ""),
+                        "answer": q_data.get("answer", ""),
+                        "type": q_data.get("type", "text"),
+                        "number": q_data.get("number", q_id.replace("Q", ""))
+                    }
+                # Backward compatibility with old "text" format
+                elif "text" in q_data:
+                    normalized_questions[q_id] = {
+                        "question": q_data.get("text", ""),
+                        "answer": q_data.get("text", ""),
+                        "type": q_data.get("type", "text"),
+                        "number": q_data.get("number", q_id.replace("Q", ""))
+                    }
+                else:
+                    # Fallback
+                    text_content = str(q_data)
+                    normalized_questions[q_id] = {
+                        "question": text_content,
+                        "answer": text_content,
+                        "type": "text",
+                        "number": q_id.replace("Q", "")
+                    }
         
         logger.info(f"Successfully extracted {len(normalized_questions)} questions")
         for q_id, q_info in normalized_questions.items():
@@ -159,12 +208,130 @@ Rules:
         
     except json.JSONDecodeError as e:
         logger.error(f"Failed to parse AI response as JSON: {str(e)}", exc_info=True)
-        return {"Q1": {"text": text, "type": "text", "number": "1"}}
+        return {"Q1": {"question": text, "answer": text, "type": "text", "number": "1"}}
     except Exception as e:
         logger.error(f"Error extracting questions: {str(e)}", exc_info=True)
         logger.error(f"Azure OpenAI config - Endpoint: {AZURE_OPENAI_ENDPOINT}, Deployment: {AZURE_OPENAI_DEPLOYMENT}, API Version: {AZURE_OPENAI_API_VERSION}")
         # Fallback: treat entire text as one question
-        return {"Q1": {"text": text, "type": "text", "number": "1"}}
+        return {"Q1": {"question": text, "answer": text, "type": "text", "number": "1"}}
+
+
+async def extract_student_answers(text: str) -> Dict[str, str]:
+    """
+    Extract student's answers from their submission.
+    
+    Unlike extract_questions which processes answer keys with question/answer pairs,
+    this function extracts just the answers students wrote for each numbered problem.
+    
+    Args:
+        text: Extracted text from student's document
+        
+    Returns:
+        Dictionary mapping question IDs to student's written answers:
+        {"Q1": "student's answer for problem 1", "Q2": "answer 2", ...}
+    """
+    logger.info("Extracting student answers using AI...")
+    
+    if not client:
+        logger.error("Azure OpenAI client not initialized")
+        return {"Q1": text}
+    
+    if not text or len(text.strip()) == 0:
+        logger.warning("Empty text provided for student answer extraction")
+        return {}
+    
+    try:
+        system_prompt = """You are an expert at analyzing student worksheets and extracting individual answers.
+
+CRITICAL: Students write their answers next to numbered problems (1., 2., 3., etc.)
+Your job is to extract EACH numbered answer separately - do NOT combine them into one.
+
+Look for patterns like:
+- "1. [answer]"
+- "1 [answer]"
+- "Problem 1: [answer]"
+
+Extract ONLY the student's written answer for each number."""
+        
+        user_prompt = f"""Extract ALL individual student answers from this worksheet.
+
+Student's Written Work:
+{text}
+
+TASK: Find every numbered problem (1., 2., 3., etc.) and extract what the student wrote for that problem.
+
+Return a JSON object with this EXACT format:
+{{
+    "Q1": "student's answer for problem 1 only",
+    "Q2": "student's answer for problem 2 only",
+    "Q3": "student's answer for problem 3 only",
+    "Q4": "student's answer for problem 4 only"
+}}
+
+CRITICAL RULES:
+- Look for number patterns: "1.", "2.", "3.", etc.
+- Extract EACH numbered answer SEPARATELY
+- Do NOT combine multiple answers into one
+- Use Q1, Q2, Q3, Q4, Q5, Q6, Q7, Q8, Q9, Q10, etc. as keys
+- If 10 numbered problems exist, you must return Q1 through Q10
+- Extract ONLY the student's answer (not the question/problem number itself)
+- Ignore worksheet titles, instructions, and headers
+- If student skipped a problem, use empty string ""
+
+Example - If student wrote:
+"1. 133604
+2. 937921
+3. 840562"
+
+Return:
+{{
+    "Q1": "133604",
+    "Q2": "937921",
+    "Q3": "840562"
+}}
+
+Now extract ALL answers as separate entries. Return ONLY valid JSON."""
+        
+        response = await client.chat.completions.create(
+            model=AZURE_OPENAI_DEPLOYMENT,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ],
+            max_completion_tokens=2000
+        )
+        
+        # Validate response content
+        content = response.choices[0].message.content
+        if not content or content.strip() == "":
+            logger.error(f"Empty response from AI. Response object: {response}")
+            logger.error(f"Finish reason: {response.choices[0].finish_reason}")
+            return {"Q1": text}
+        
+        # Extract JSON if wrapped in markdown code blocks
+        content_clean = content.strip()
+        if content_clean.startswith("```json"):
+            content_clean = content_clean[7:]
+        elif content_clean.startswith("```"):
+            content_clean = content_clean[3:]
+        if content_clean.endswith("```"):
+            content_clean = content_clean[:-3]
+        content_clean = content_clean.strip()
+        
+        student_answers = json.loads(content_clean)
+        
+        logger.info(f"Successfully extracted {len(student_answers)} student answers")
+        for q_id, answer in student_answers.items():
+            logger.info(f"  {q_id}: {len(str(answer))} characters")
+        
+        return student_answers
+        
+    except json.JSONDecodeError as e:
+        logger.error(f"Failed to parse AI response as JSON: {str(e)}", exc_info=True)
+        return {"Q1": text}
+    except Exception as e:
+        logger.error(f"Error extracting student answers: {str(e)}", exc_info=True)
+        return {"Q1": text}
 
 
 async def grade_with_ai(student_text: str, answer_key_text: Optional[Any] = None) -> Dict[str, Any]:
@@ -221,10 +388,13 @@ async def grade_with_ai(student_text: str, answer_key_text: Optional[Any] = None
         # Extract question metadata if available
         answer_key_type = None
         answer_key_number = None
+        answer_key_question = None
         if isinstance(answer_key_text, dict):
             answer_key_type = answer_key_text.get("type", "text")
             answer_key_number = answer_key_text.get("number", "")
-            answer_key_text = answer_key_text.get("text", str(answer_key_text))
+            answer_key_question = answer_key_text.get("question", "")
+            # Use "answer" field if available, otherwise fall back to "text" or full dict
+            answer_key_text = answer_key_text.get("answer", answer_key_text.get("text", str(answer_key_text)))
         
         # Construct the grading prompt
         if answer_key_text:
@@ -248,9 +418,10 @@ Respond ONLY with valid JSON."""
             
             type_info = f"\nQuestion Type: {answer_key_type}" if answer_key_type else ""
             number_info = f"\nQuestion Number: {answer_key_number}" if answer_key_number else ""
+            question_info = f"\n\nQuestion: {answer_key_question}" if answer_key_question else ""
             
-            user_prompt = f"""Answer Key:{type_info}{number_info}
-{answer_key_text}
+            user_prompt = f"""Answer Key:{type_info}{number_info}{question_info}
+Expected Answer: {answer_key_text}
 
 Student's Answer:
 {student_text}

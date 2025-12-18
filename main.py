@@ -16,7 +16,7 @@ from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 
 from services.azure_document import extract_text_from_document
-from services.ai_grader import grade_with_ai, extract_questions
+from services.ai_grader import grade_with_ai, extract_questions, extract_student_answers
 
 # Configure logging
 logging.basicConfig(
@@ -62,16 +62,30 @@ if ANSWER_KEY_FILE.exists():
         import json
         with open(ANSWER_KEY_FILE, "r", encoding="utf-8") as f:
             loaded_data = json.load(f)
-            # Handle backward compatibility with old string format
+            # Handle backward compatibility with old formats
             for q_id, q_data in loaded_data.items():
                 if isinstance(q_data, str):
+                    # Old string format
                     ANSWER_KEY_STORAGE[q_id] = {
-                        "text": q_data,
+                        "question": q_data,
+                        "answer": q_data,
                         "type": "text",
                         "number": q_id.replace("Q", "")
                     }
-                else:
-                    ANSWER_KEY_STORAGE[q_id] = q_data
+                elif isinstance(q_data, dict):
+                    # Check if new format (question + answer) or old format (text)
+                    if "question" in q_data and "answer" in q_data:
+                        ANSWER_KEY_STORAGE[q_id] = q_data
+                    elif "text" in q_data:
+                        # Convert old text format to new format
+                        ANSWER_KEY_STORAGE[q_id] = {
+                            "question": q_data.get("text", ""),
+                            "answer": q_data.get("text", ""),
+                            "type": q_data.get("type", "text"),
+                            "number": q_data.get("number", q_id.replace("Q", ""))
+                        }
+                    else:
+                        ANSWER_KEY_STORAGE[q_id] = q_data
         logger.info(f"Loaded answer key with {len(ANSWER_KEY_STORAGE)} questions")
     except Exception as e:
         logger.warning(f"Failed to load answer key from file: {str(e)}")
@@ -207,7 +221,9 @@ async def upload_answer_key(file: UploadFile = File(...)) -> JSONResponse:
             logger.info(f"Successfully extracted {len(extracted_questions)} questions from answer key")
             for q_id, q_data in extracted_questions.items():
                 if isinstance(q_data, dict):
-                    logger.info(f"  - {q_id}: Type={q_data.get('type', 'unknown')}, Text={len(q_data.get('text', ''))} chars")
+                    question_len = len(q_data.get('question', ''))
+                    answer_len = len(q_data.get('answer', q_data.get('text', '')))
+                    logger.info(f"  - {q_id}: Type={q_data.get('type', 'unknown')}, Question={question_len} chars, Answer={answer_len} chars")
                 else:
                     logger.info(f"  - {q_id}: {len(q_data)} characters")
             
@@ -319,11 +335,11 @@ async def upload_file(file: UploadFile = File(...)) -> JSONResponse:
             # Combine all pages into one text block
             combined_text = "\n\n".join([page['text'] for page in pages])
             
-            # Use AI to intelligently extract individual questions from student submission
-            logger.info("Using AI to parse individual questions from student submission...")
-            student_questions = await extract_questions(combined_text)
+            # Use AI to extract student's answers (not questions - students only write answers)
+            logger.info("Using AI to extract student answers from submission...")
+            student_answers = await extract_student_answers(combined_text)
             
-            logger.info(f"Successfully extracted {len(student_questions)} questions from student submission")
+            logger.info(f"Successfully extracted {len(student_answers)} answers from student submission")
             
             # Grade each student question using AI with answer key comparison
             logger.info("Starting AI grading with answer key comparison...")
@@ -331,10 +347,10 @@ async def upload_file(file: UploadFile = File(...)) -> JSONResponse:
             total_points = 0
             max_points = 0
             
-            # Match student questions with answer key questions
-            for question_id in sorted(student_questions.keys()):
+            # Match student answers with answer key questions
+            for question_id in sorted(student_answers.keys()):
                 try:
-                    student_answer = student_questions[question_id]
+                    student_answer_text = student_answers[question_id]
                     
                     # Get corresponding answer key
                     answer_key_data = ANSWER_KEY_STORAGE.get(question_id)
@@ -351,26 +367,19 @@ async def upload_file(file: UploadFile = File(...)) -> JSONResponse:
                         })
                         continue
                     
-                    # Extract text from student answer (handle both dict and string formats)
-                    if isinstance(student_answer, dict):
-                        student_text = student_answer.get("text", "")
-                    else:
-                        student_text = student_answer
-                    
                     # Grade the student's answer against the answer key
-                    # Pass the full answer key dict (grader will extract text and metadata)
                     logger.info(f"Grading {question_id}...")
                     grade_result = await grade_with_ai(
-                        student_text=student_text,
+                        student_text=student_answer_text,
                         answer_key_text=answer_key_data
                     )
                     
-                    # Extract metadata from student question
+                    # Extract metadata from answer key
                     question_type = "text"
                     question_number = question_id.replace("Q", "")
-                    if isinstance(student_questions[question_id], dict):
-                        question_type = student_questions[question_id].get("type", "text")
-                        question_number = student_questions[question_id].get("number", question_number)
+                    if isinstance(answer_key_data, dict):
+                        question_type = answer_key_data.get("type", "text")
+                        question_number = answer_key_data.get("number", question_number)
                     
                     ai_grades.append({
                         "question_id": question_id,
@@ -398,10 +407,10 @@ async def upload_file(file: UploadFile = File(...)) -> JSONResponse:
             return JSONResponse(content={
                 "success": True,
                 "filename": file.filename,
-                "questions_extracted": len(student_questions),
+                "questions_extracted": len(student_answers),
                 "ai_grades": ai_grades,
                 "total_score": total_points,
-                "max_score": max_points if max_points > 0 else len(student_questions) * 10,
+                "max_score": max_points if max_points > 0 else len(student_answers) * 10,
                 "percentage": round((total_points / max_points * 100) if max_points > 0 else 0, 2)
             })
         
